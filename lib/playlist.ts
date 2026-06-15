@@ -128,6 +128,107 @@ function inferQuality(name: string, url: string) {
   return "LIVE";
 }
 
+export type Match = {
+  id: string;
+  homeTeam: string;
+  homeFlag: string;
+  awayTeam: string;
+  awayFlag: string;
+  time: string;
+  date: "Live Now" | "Today" | "Tomorrow";
+  league: string;
+  channelId?: string;
+  channelName: string;
+};
+
+const FIXTURES_TEMPLATE = [
+  {
+    homeTeam: "Argentina",
+    homeFlag: "🇦🇷",
+    awayTeam: "Brazil",
+    awayFlag: "🇧🇷",
+    time: "20:00",
+    date: "Live Now" as const,
+    league: "Copa América",
+    channelName: "TyC Sports"
+  },
+  {
+    homeTeam: "Spain",
+    homeFlag: "🇪🇸",
+    awayTeam: "France",
+    awayFlag: "🇫🇷",
+    time: "22:45",
+    date: "Live Now" as const,
+    league: "UEFA Euro",
+    channelName: "ESPN"
+  },
+  {
+    homeTeam: "USA",
+    homeFlag: "🇺🇸",
+    awayTeam: "Mexico",
+    awayFlag: "🇲🇽",
+    time: "19:30",
+    date: "Today" as const,
+    league: "CONCACAF Nations League",
+    channelName: "TUDN"
+  },
+  {
+    homeTeam: "Real Madrid",
+    homeFlag: "🇪🇸",
+    awayTeam: "Barcelona",
+    awayFlag: "🇪🇸",
+    time: "15:00",
+    date: "Today" as const,
+    league: "La Liga",
+    channelName: "Sky Sport LaLiga"
+  },
+  {
+    homeTeam: "England",
+    homeFlag: "🇬🇧",
+    awayTeam: "Germany",
+    awayFlag: "🇩🇪",
+    time: "20:45",
+    date: "Tomorrow" as const,
+    league: "UEFA Nations League",
+    channelName: "Fox Sports"
+  },
+  {
+    homeTeam: "Colombia",
+    homeFlag: "🇨🇴",
+    awayTeam: "Chile",
+    awayFlag: "🇨🇱",
+    time: "18:00",
+    date: "Tomorrow" as const,
+    league: "World Cup Qualifiers",
+    channelName: "Win Sports"
+  },
+  {
+    homeTeam: "Portugal",
+    homeFlag: "🇵🇹",
+    awayTeam: "Italy",
+    awayFlag: "🇮🇹",
+    time: "21:00",
+    date: "Tomorrow" as const,
+    league: "UEFA Nations League",
+    channelName: "DAZN"
+  }
+];
+
+export function getMatches(channels: Channel[]): Match[] {
+  return FIXTURES_TEMPLATE.map((fixture, index) => {
+    // Find the first channel that matches the channelName pattern
+    const matchedChannel = channels.find((channel) =>
+      channel.name.toLowerCase().includes(fixture.channelName.toLowerCase())
+    );
+
+    return {
+      id: `match-${index + 1}`,
+      ...fixture,
+      channelId: matchedChannel?.id
+    };
+  });
+}
+
 export async function getPlaylist(): Promise<Channel[]> {
   const playlistPath = path.join(process.cwd(), PLAYLIST_FILE);
   const playlist = await fs.readFile(playlistPath, "utf8");
@@ -178,3 +279,4 @@ export async function getPlaylist(): Promise<Channel[]> {
 
   return channels;
 }
+

@@ -3,6 +3,7 @@
 import Hls from "hls.js";
 import {
   BadgeCheck,
+  Calendar,
   Clock3,
   Compass,
   Expand,
@@ -10,20 +11,32 @@ import {
   History,
   ListVideo,
   Play,
+  Pause,
   Radio,
   Search,
   Signal,
   Sparkles,
   Star,
+  Trophy,
   Tv,
   Volume2,
-  X
+  VolumeX,
+  X,
+  Settings,
+  Monitor
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Channel } from "@/lib/playlist";
+import type { Channel, Match } from "@/lib/playlist";
 
 type TvExperienceProps = {
   channels: Channel[];
+  matches: Match[];
+};
+
+type QualityLevel = {
+  index: number;
+  height: number;
+  bitrate: number;
 };
 
 const MAX_RECENTS = 12;
@@ -71,13 +84,22 @@ function accentIndex(value: string) {
 }
 
 function nowLabel() {
-  return new Intl.DateTimeFormat(undefined, {
+  const date = new Date();
+  const datePart = new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric"
+  }).format(date);
+  
+  const timePart = new Intl.DateTimeFormat(undefined, {
     hour: "numeric",
     minute: "2-digit"
-  }).format(new Date());
+  }).format(date);
+  
+  return `${datePart} · ${timePart}`;
 }
 
-export function TvExperience({ channels }: TvExperienceProps) {
+export function TvExperience({ channels, matches }: TvExperienceProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const [activeChannelId, setActiveChannelId] = useState(channels[0]?.id ?? "");
@@ -90,6 +112,19 @@ export function TvExperience({ channels }: TvExperienceProps) {
   const [playError, setPlayError] = useState("");
   const [clock, setClock] = useState(nowLabel);
   const [showPlayerChrome, setShowPlayerChrome] = useState(true);
+  const [matchTimelineFilter, setMatchTimelineFilter] = useState<"All" | "Live Now" | "Today" | "Tomorrow">("All");
+  
+  // Custom video features state
+  const [playerSize, setPlayerSize] = useState<"normal" | "theater" | "compact">("normal");
+  const [qualityLevels, setQualityLevels] = useState<QualityLevel[]>([]);
+  const [currentQualityIndex, setCurrentQualityIndex] = useState<number>(-1); // -1 is Auto
+  const [showQualityDropdown, setShowQualityDropdown] = useState(false);
+  const [showSizeDropdown, setShowSizeDropdown] = useState(false);
+  
+  // Playback & Volume Control states
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [volume, setVolume] = useState(1);
+
   const chromeTimerRef = useRef<number | undefined>(undefined);
 
   const activeChannel = useMemo(
@@ -136,6 +171,12 @@ export function TvExperience({ channels }: TvExperienceProps) {
     });
   }, [activeGroup, channels, favorites, query]);
 
+  // Filter matches based on selected timeline filter
+  const filteredMatches = useMemo(() => {
+    if (matchTimelineFilter === "All") return matches;
+    return matches.filter((match) => match.date === matchTimelineFilter);
+  }, [matches, matchTimelineFilter]);
+
   useEffect(() => {
     setFavorites(readList(storage.favorites));
     setRecents(readList(storage.recents));
@@ -173,11 +214,25 @@ export function TvExperience({ channels }: TvExperienceProps) {
 
     const video = videoRef.current;
     setPlayError("");
+    setQualityLevels([]);
+    setCurrentQualityIndex(-1);
     hlsRef.current?.destroy();
     hlsRef.current = null;
     video.pause();
     video.removeAttribute("src");
     video.load();
+
+    // Event listeners to synchronize video playing state
+    const handlePlay = () => setIsPlaying(true);
+    const handlePause = () => setIsPlaying(false);
+    const handleVolumeChange = () => {
+      setVolume(video.volume);
+      setIsMuted(video.muted);
+    };
+
+    video.addEventListener("play", handlePlay);
+    video.addEventListener("pause", handlePause);
+    video.addEventListener("volumechange", handleVolumeChange);
 
     if (Hls.isSupported()) {
       const hls = new Hls({
@@ -189,9 +244,19 @@ export function TvExperience({ channels }: TvExperienceProps) {
       hlsRef.current = hls;
       hls.loadSource(activeChannel.url);
       hls.attachMedia(video);
+      
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         video.play().catch(() => undefined);
+        
+        // Extract quality resolution levels from stream
+        const levels = hls.levels.map((level, index) => ({
+          index,
+          height: level.height,
+          bitrate: level.bitrate
+        }));
+        setQualityLevels(levels);
       });
+
       hls.on(Hls.Events.ERROR, (_, data) => {
         if (data.fatal) {
           setPlayError("This stream did not respond in the browser. Try another channel.");
@@ -214,6 +279,9 @@ export function TvExperience({ channels }: TvExperienceProps) {
     });
 
     return () => {
+      video.removeEventListener("play", handlePlay);
+      video.removeEventListener("pause", handlePause);
+      video.removeEventListener("volumechange", handleVolumeChange);
       hlsRef.current?.destroy();
       hlsRef.current = null;
     };
@@ -236,6 +304,71 @@ export function TvExperience({ channels }: TvExperienceProps) {
   function selectChannel(channel: Channel) {
     setActiveChannelId(channel.id);
     revealPlayerChrome();
+
+    // Scroll player into view smoothly if on mobile
+    if (window.innerWidth < 768) {
+      document.querySelector(".player-shell")?.scrollIntoView({ behavior: "smooth" });
+    }
+  }
+
+  function tuneToMatch(match: Match) {
+    if (match.channelId) {
+      const targetChannel = channels.find((c) => c.id === match.channelId);
+      if (targetChannel) {
+        selectChannel(targetChannel);
+        return;
+      }
+    }
+
+    // Dynamic fuzzy search fallback if direct ID isn't linked
+    const fallback = channels.find((channel) =>
+      channel.name.toLowerCase().includes(match.channelName.toLowerCase())
+    );
+    if (fallback) {
+      selectChannel(fallback);
+    } else {
+      alert(`Broadcasting channel "${match.channelName}" was not found in your playlist.`);
+    }
+  }
+
+  function changeQuality(index: number) {
+    if (hlsRef.current) {
+      hlsRef.current.currentLevel = index;
+      setCurrentQualityIndex(index);
+    }
+    setShowQualityDropdown(false);
+  }
+
+  function changePlayerSize(size: "normal" | "theater" | "compact") {
+    setPlayerSize(size);
+    setShowSizeDropdown(false);
+  }
+
+  function togglePlay() {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      video.play().catch(() => undefined);
+    } else {
+      video.pause();
+    }
+  }
+
+  function toggleMute() {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = !video.muted;
+    setIsMuted(video.muted);
+  }
+
+  function handleVolumeSlider(e: React.ChangeEvent<HTMLInputElement>) {
+    const video = videoRef.current;
+    if (!video) return;
+    const newVol = parseFloat(e.target.value);
+    video.volume = newVol;
+    video.muted = newVol === 0;
+    setVolume(newVol);
+    setIsMuted(newVol === 0);
   }
 
   function toggleFavorite(channelId: string) {
@@ -248,12 +381,18 @@ export function TvExperience({ channels }: TvExperienceProps) {
     });
   }
 
-  function toggleMute() {
-    const video = videoRef.current;
-    if (!video) return;
-    video.muted = !video.muted;
-    setIsMuted(video.muted);
-  }
+  // Click outside listener for custom dropdown menu states
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      const target = e.target as HTMLElement;
+      if (!target.closest(".selector-wrapper")) {
+        setShowQualityDropdown(false);
+        setShowSizeDropdown(false);
+      }
+    }
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
 
   function toggleFullscreen() {
     const player = document.querySelector(".player-shell");
@@ -265,7 +404,7 @@ export function TvExperience({ channels }: TvExperienceProps) {
   if (!activeChannel) {
     return (
       <main className="empty-state">
-        <Tv aria-hidden="true" />
+        <Tv aria-hidden="true" size={48} />
         <h1>No channels found</h1>
         <p>Keep your M3U file in the project root and restart the app.</p>
       </main>
@@ -274,21 +413,24 @@ export function TvExperience({ channels }: TvExperienceProps) {
 
   return (
     <main className="app-shell">
-      <section className="watch-stage" aria-label="Live player">
-        <div className="topbar">
-          <div className="brand">
-            <span className="brand-mark">
-              <Tv size={22} aria-hidden="true" />
-            </span>
-            <span>LiveTV</span>
-          </div>
-          <div className="topbar-meta">
-            <span>{clock}</span>
-            <span>{channels.length} channels</span>
-          </div>
+      {/* Topbar Navigation Header */}
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark">
+            <Radio size={24} aria-hidden="true" />
+          </span>
+          <span>FIFA LiveTV</span>
         </div>
+        <div className="topbar-meta">
+          <span>📅 {clock}</span>
+          <span>📺 {channels.length} channels loaded</span>
+        </div>
+      </header>
 
-        <div className="player-grid">
+      {/* Main Grid View */}
+      <div className={`player-grid size-${playerSize}`}>
+        {/* Left Side: Live Player Panel */}
+        <section className="watch-stage" aria-label="Live player">
           <div
             className={
               showPlayerChrome || playError ? "player-shell is-chrome-visible" : "player-shell"
@@ -299,11 +441,9 @@ export function TvExperience({ channels }: TvExperienceProps) {
             onTouchStart={revealPlayerChrome}
           >
             <video ref={videoRef} muted={isMuted} controls playsInline />
-            <div className="ambient ambient-one" />
-            <div className="ambient ambient-two" />
             {playError ? (
               <div className="player-error">
-                <Signal size={30} aria-hidden="true" />
+                <Signal size={36} aria-hidden="true" />
                 <span>{playError}</span>
               </div>
             ) : null}
@@ -311,7 +451,7 @@ export function TvExperience({ channels }: TvExperienceProps) {
               <div>
                 <span className="eyebrow">
                   <Radio size={14} aria-hidden="true" />
-                  Live now
+                  Live Stream
                 </span>
                 <h1>{activeChannel.name}</h1>
                 <p>
@@ -319,7 +459,118 @@ export function TvExperience({ channels }: TvExperienceProps) {
                   {activeChannel.group} · {activeChannel.quality}
                 </p>
               </div>
+              
               <div className="player-actions">
+                {/* Custom Play/Pause Control */}
+                <button
+                  type="button"
+                  className="icon-button"
+                  onClick={togglePlay}
+                  title={isPlaying ? "Pause" : "Play"}
+                >
+                  {isPlaying ? <Pause size={19} /> : <Play size={19} fill="currentColor" />}
+                </button>
+
+                {/* Custom Volume Controls */}
+                <div className="volume-control">
+                  <button
+                    type="button"
+                    style={{ background: "transparent", border: 0, padding: 0, cursor: "pointer", display: "flex", alignItems: "center" }}
+                    onClick={toggleMute}
+                    title={isMuted ? "Unmute" : "Mute"}
+                  >
+                    {isMuted || volume === 0 ? <VolumeX size={19} /> : <Volume2 size={19} />}
+                  </button>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={isMuted ? 0 : volume}
+                    onChange={handleVolumeSlider}
+                    className="volume-slider"
+                    title="Volume slider"
+                  />
+                </div>
+
+                {/* HLS Video Quality Level Switcher */}
+                {qualityLevels.length > 0 && (
+                  <div className="selector-wrapper">
+                    <button
+                      type="button"
+                      className="icon-button"
+                      onClick={() => {
+                        setShowSizeDropdown(false);
+                        setShowQualityDropdown(!showQualityDropdown);
+                      }}
+                      title="Video Quality"
+                    >
+                      <Settings size={19} />
+                    </button>
+                    {showQualityDropdown && (
+                      <div className="selector-dropdown">
+                        <button
+                          type="button"
+                          className={currentQualityIndex === -1 ? "active" : ""}
+                          onClick={() => changeQuality(-1)}
+                        >
+                          Auto Quality
+                        </button>
+                        {qualityLevels.map((lvl) => (
+                          <button
+                            key={lvl.index}
+                            type="button"
+                            className={currentQualityIndex === lvl.index ? "active" : ""}
+                            onClick={() => changeQuality(lvl.index)}
+                          >
+                            {lvl.height}p ({Math.round(lvl.bitrate / 1000)}k)
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Player Layout Resizing Selector */}
+                <div className="selector-wrapper">
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={() => {
+                      setShowQualityDropdown(false);
+                      setShowSizeDropdown(!showSizeDropdown);
+                    }}
+                    title="Player Layout Size"
+                  >
+                    <Monitor size={19} />
+                  </button>
+                  {showSizeDropdown && (
+                    <div className="selector-dropdown">
+                      <button
+                        type="button"
+                        className={playerSize === "normal" ? "active" : ""}
+                        onClick={() => changePlayerSize("normal")}
+                      >
+                        Normal Grid
+                      </button>
+                      <button
+                        type="button"
+                        className={playerSize === "theater" ? "active" : ""}
+                        onClick={() => changePlayerSize("theater")}
+                      >
+                        Theater Mode
+                      </button>
+                      <button
+                        type="button"
+                        className={playerSize === "compact" ? "active" : ""}
+                        onClick={() => changePlayerSize("compact")}
+                      >
+                        Compact view
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   className={favoriteSet.has(activeChannel.id) ? "icon-button is-active" : "icon-button"}
@@ -329,15 +580,7 @@ export function TvExperience({ channels }: TvExperienceProps) {
                 >
                   <Heart size={19} fill="currentColor" aria-hidden="true" />
                 </button>
-                <button
-                  type="button"
-                  className="icon-button"
-                  onClick={toggleMute}
-                  aria-label="Toggle mute"
-                  title="Mute"
-                >
-                  <Volume2 size={19} aria-hidden="true" />
-                </button>
+                
                 <button
                   type="button"
                   className="icon-button"
@@ -350,47 +593,152 @@ export function TvExperience({ channels }: TvExperienceProps) {
               </div>
             </div>
           </div>
+        </section>
 
-          <aside className="now-panel" aria-label="Current channel details">
-            <div className={`channel-mark accent-${accentIndex(activeChannel.name)}`}>
-              {activeChannel.logo ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={activeChannel.logo} alt="" />
-              ) : (
-                <span>{channelInitials(activeChannel.name)}</span>
-              )}
+        {/* Right Side: Channel Details Panel */}
+        <aside className="now-panel" aria-label="Current channel details">
+          <div className={`channel-mark accent-${accentIndex(activeChannel.name)}`}>
+            {activeChannel.logo ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={activeChannel.logo} alt="" />
+            ) : (
+              <span>{channelInitials(activeChannel.name)}</span>
+            )}
+          </div>
+          <h2>{activeChannel.name}</h2>
+          <dl>
+            <div>
+              <dt>Category / Group</dt>
+              <dd>{activeChannel.group}</dd>
             </div>
-            <span className="eyebrow">
-              <BadgeCheck size={14} aria-hidden="true" />
-              Signal source
-            </span>
-            <h2>{activeChannel.name}</h2>
-            <dl>
-              <div>
-                <dt>Group</dt>
-                <dd>{activeChannel.group}</dd>
+            <div>
+              <dt>Country / Region</dt>
+              <dd>{activeChannel.country ?? "Global"}</dd>
+            </div>
+            <div>
+              <dt>Host Server</dt>
+              <dd>{activeChannel.host}</dd>
+            </div>
+          </dl>
+        </aside>
+      </div>
+
+      {/* Redesigned Match Center & Fixtures Schedule */}
+      <section className="matches-section">
+        <h2 className="section-title">
+          <Trophy size={22} className="text-yellow" />
+          Live Matches & Upcoming Fixtures
+        </h2>
+        
+        {/* Match Timeline Date Filtering */}
+        <nav className="timeline-nav" aria-label="Filter matches by date">
+          <button
+            type="button"
+            className={matchTimelineFilter === "All" ? "timeline-tab active" : "timeline-tab"}
+            onClick={() => setMatchTimelineFilter("All")}
+          >
+            All Matches
+          </button>
+          <button
+            type="button"
+            className={matchTimelineFilter === "Live Now" ? "timeline-tab active" : "timeline-tab"}
+            onClick={() => setMatchTimelineFilter("Live Now")}
+          >
+            <span className="live-dot" /> Live Now
+          </button>
+          <button
+            type="button"
+            className={matchTimelineFilter === "Today" ? "timeline-tab active" : "timeline-tab"}
+            onClick={() => setMatchTimelineFilter("Today")}
+          >
+            Today
+          </button>
+          <button
+            type="button"
+            className={matchTimelineFilter === "Tomorrow" ? "timeline-tab active" : "timeline-tab"}
+            onClick={() => setMatchTimelineFilter("Tomorrow")}
+          >
+            Tomorrow
+          </button>
+        </nav>
+
+        {/* Fixtures Display Grid */}
+        <div className="matches-grid">
+          {filteredMatches.map((match) => (
+            <div key={match.id} className="match-card">
+              <div className="match-header">
+                <span className="match-league">{match.league}</span>
+                {match.date === "Live Now" ? (
+                  <span className="live-indicator">
+                    <span className="live-dot" /> Live
+                  </span>
+                ) : (
+                  <span className="match-status">{match.date}</span>
+                )}
               </div>
-              <div>
-                <dt>Region</dt>
-                <dd>{activeChannel.country ?? "Global"}</dd>
+
+              <div className="match-teams">
+                <div className="team">
+                  <span className="team-flag">{match.homeFlag}</span>
+                  <span className="team-name">{match.homeTeam}</span>
+                </div>
+                <div className="vs-badge">vs</div>
+                <div className="team">
+                  <span className="team-flag">{match.awayFlag}</span>
+                  <span className="team-name">{match.awayTeam}</span>
+                </div>
               </div>
-              <div>
-                <dt>Host</dt>
-                <dd>{activeChannel.host}</dd>
+
+              <div className="match-footer">
+                <span className="match-time">
+                  <Clock3 size={14} style={{ display: "inline", marginRight: "6px" }} />
+                  {match.time}
+                </span>
+
+                {match.date === "Live Now" || match.date === "Today" ? (
+                  <button
+                    type="button"
+                    className={`watch-btn ${match.date === "Live Now" ? "live" : ""}`}
+                    onClick={() => tuneToMatch(match)}
+                  >
+                    <Play size={12} fill="currentColor" />
+                    Tune In ({match.channelName})
+                  </button>
+                ) : (
+                  <button type="button" className="watch-btn upcoming" disabled>
+                    <Calendar size={12} />
+                    {match.time}
+                  </button>
+                )}
               </div>
-            </dl>
-          </aside>
+            </div>
+          ))}
         </div>
+
+        {filteredMatches.length === 0 ? (
+          <div className="no-results">
+            <Trophy size={32} />
+            <h2>No matches scheduled</h2>
+            <p>Check back later for update fixtures and matches.</p>
+          </div>
+        ) : null}
       </section>
 
+      {/* Channel Browsing Section */}
       <section className="control-surface" aria-label="Channel browser">
+        <h2 className="section-title">
+          <Compass size={22} />
+          Explore TV Channels
+        </h2>
+
         <div className="toolbar">
+          {/* Search box for filtering channels */}
           <div className="search-box">
             <Search size={18} aria-hidden="true" />
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search channels, regions, hosts"
+              placeholder="Search channels, regions, hosts..."
               aria-label="Search channels"
             />
             {query ? (
@@ -400,6 +748,7 @@ export function TvExperience({ channels }: TvExperienceProps) {
             ) : null}
           </div>
 
+          {/* Segmented layout browser vs guide */}
           <div className="segmented" aria-label="View mode">
             <button
               type="button"
@@ -407,7 +756,7 @@ export function TvExperience({ channels }: TvExperienceProps) {
               onClick={() => setView("browse")}
             >
               <ListVideo size={16} aria-hidden="true" />
-              Browse
+              Browse Grid
             </button>
             <button
               type="button"
@@ -415,11 +764,12 @@ export function TvExperience({ channels }: TvExperienceProps) {
               onClick={() => setView("guide")}
             >
               <Compass size={16} aria-hidden="true" />
-              Guide
+              EPG Guide
             </button>
           </div>
         </div>
 
+        {/* Group Filter Strip */}
         <div className="group-strip" aria-label="Channel groups">
           {groups.map(([group, count]) => (
             <button
@@ -429,35 +779,45 @@ export function TvExperience({ channels }: TvExperienceProps) {
               onClick={() => setActiveGroup(group)}
             >
               <span>{group}</span>
-              <b>{count}</b>
+              <b>({count})</b>
             </button>
           ))}
         </div>
 
+        {/* Recently Watched Rail */}
         {recentChannels.length > 0 ? (
           <section className="rail" aria-label="Recently watched">
-            <div className="section-heading">
+            <div className="section-heading" style={{ display: "flex", gap: "8px", marginBottom: "12px", color: "var(--text-muted)" }}>
               <History size={17} aria-hidden="true" />
-              <h2>Recently watched</h2>
+              <h2>Recently Watched</h2>
             </div>
-            <div className="mini-channel-row">
+            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
               {recentChannels.map((channel) => (
                 <button
                   key={channel.id}
                   type="button"
                   className={channel.id === activeChannel.id ? "mini-channel selected" : "mini-channel"}
                   onClick={() => selectChannel(channel)}
+                  style={{
+                    background: "rgba(255,255,255,0.03)",
+                    border: "1px solid var(--panel-border)",
+                    padding: "8px 16px",
+                    borderRadius: "20px",
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px"
+                  }}
                 >
-                  <span className={`mini-mark accent-${accentIndex(channel.name)}`}>
-                    {channelInitials(channel.name)}
-                  </span>
-                  <span>{channel.name}</span>
+                  <span className="mini-mark">{channelInitials(channel.name)}</span>
+                  <span style={{ fontSize: "0.85rem", fontWeight: "600" }}>{channel.name}</span>
                 </button>
               ))}
             </div>
           </section>
         ) : null}
 
+        {/* Main Channel Grid / List View */}
         {view === "browse" ? (
           <section className="channel-grid" aria-label="Channels">
             {filteredChannels.map((channel) => (
@@ -479,9 +839,6 @@ export function TvExperience({ channels }: TvExperienceProps) {
                     <span>
                       {channel.group} · {channel.quality}
                     </span>
-                  </span>
-                  <span className="play-dot">
-                    <Play size={15} fill="currentColor" aria-hidden="true" />
                   </span>
                 </button>
                 <button
@@ -506,16 +863,13 @@ export function TvExperience({ channels }: TvExperienceProps) {
                 onClick={() => selectChannel(channel)}
               >
                 <span className="guide-number">{channel.number.toString().padStart(3, "0")}</span>
-                <span className={`mini-mark accent-${accentIndex(channel.name)}`}>
-                  {channelInitials(channel.name)}
-                </span>
+                <span className="mini-mark">{channelInitials(channel.name)}</span>
                 <span className="guide-name">{channel.name}</span>
                 <span className="guide-program">
                   <Clock3 size={15} aria-hidden="true" />
-                  Live coverage block {((index % 4) + 1).toString()}
+                  Live stream feed block {((index % 4) + 1).toString()}
                 </span>
                 <span className="guide-spark">
-                  <Sparkles size={15} aria-hidden="true" />
                   {channel.quality}
                 </span>
               </button>
@@ -525,9 +879,9 @@ export function TvExperience({ channels }: TvExperienceProps) {
 
         {filteredChannels.length === 0 ? (
           <div className="no-results">
-            <Search size={30} aria-hidden="true" />
-            <h2>No matching channels</h2>
-            <p>Try a different search or group.</p>
+            <Search size={32} />
+            <h2>No channels match your search</h2>
+            <p>Try searching for another keyword or select a different category.</p>
           </div>
         ) : null}
       </section>
